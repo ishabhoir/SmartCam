@@ -6,6 +6,7 @@ import android.content.ActivityNotFoundException
 import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
@@ -18,17 +19,19 @@ import android.os.Looper
 import android.os.SystemClock
 import android.provider.MediaStore
 import android.util.Log
+import android.util.Size
 import android.view.GestureDetector
 import android.view.MotionEvent
 import android.view.OrientationEventListener
 import android.view.ScaleGestureDetector
 import android.view.Surface
 import android.view.View
+import android.view.ViewOutlineProvider
+import android.widget.ImageView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
-import androidx.appcompat.widget.SwitchCompat
 import androidx.camera.core.AspectRatio
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
@@ -58,18 +61,25 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private val tag = "SmartCam"
 
     // ---- screen parts ----
+    private lateinit var previewCard: View
     private lateinit var previewView: PreviewView
     private lateinit var gridView: GridOverlayView
     private lateinit var levelView: LevelView
     private lateinit var focusRing: View
+    private lateinit var flashOverlay: View
     private lateinit var coachText: TextView
+    private lateinit var coachDot: View
     private lateinit var sceneText: TextView
     private lateinit var infoText: TextView
-    private lateinit var autoSwitch: SwitchCompat
+    private lateinit var zoomChip: TextView
+    private lateinit var autoButton: TextView
     private lateinit var gridButton: TextView
     private lateinit var flashButton: TextView
-    private lateinit var galleryButton: TextView
-    private lateinit var switchButton: TextView
+    private lateinit var statusLight: TextView
+    private lateinit var statusCamera: TextView
+    private lateinit var statusFaces: TextView
+    private lateinit var galleryThumb: ImageView
+    private lateinit var switchButton: View
     private lateinit var shutterButton: View
 
     // ---- camera ----
@@ -80,6 +90,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private var flashMode = ImageCapture.FLASH_MODE_AUTO
     private var hasFlash = false
     private var lastSavedUri: Uri? = null
+    private var autoOn = true
+    private var gridOn = true
 
     // ---- exposure support reported by the phone ----
     private var evSupported = false
@@ -87,10 +99,12 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private var evMax = 0
     private var evStep = 0f
     private var evIndex = 0
+    private var lastEvChangeMs = 0L
 
     // ---- analysis ----
     private val mainHandler = Handler(Looper.getMainLooper())
     private val analysisExecutor = Executors.newSingleThreadExecutor()
+    private val ioExecutor = Executors.newSingleThreadExecutor()
     private val faceDetector = FaceDetection.getClient(
         FaceDetectorOptions.Builder()
             .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
@@ -131,21 +145,35 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
+        previewCard = findViewById(R.id.previewCard)
         previewView = findViewById(R.id.previewView)
         gridView = findViewById(R.id.gridView)
         levelView = findViewById(R.id.levelView)
         focusRing = findViewById(R.id.focusRing)
+        flashOverlay = findViewById(R.id.flashOverlay)
         coachText = findViewById(R.id.coachText)
+        coachDot = findViewById(R.id.coachDot)
         sceneText = findViewById(R.id.sceneText)
         infoText = findViewById(R.id.infoText)
-        autoSwitch = findViewById(R.id.autoSwitch)
+        zoomChip = findViewById(R.id.zoomChip)
+        autoButton = findViewById(R.id.autoButton)
         gridButton = findViewById(R.id.gridButton)
         flashButton = findViewById(R.id.flashButton)
-        galleryButton = findViewById(R.id.galleryButton)
+        statusLight = findViewById(R.id.statusLight)
+        statusCamera = findViewById(R.id.statusCamera)
+        statusFaces = findViewById(R.id.statusFaces)
+        galleryThumb = findViewById(R.id.galleryThumb)
         switchButton = findViewById(R.id.switchButton)
         shutterButton = findViewById(R.id.shutterButton)
 
-        previewView.scaleType = PreviewView.ScaleType.FIT_CENTER
+        // Rounded corners on the camera picture and the photo thumbnail
+        previewView.implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+        previewView.scaleType = PreviewView.ScaleType.FILL_CENTER
+        previewCard.outlineProvider = ViewOutlineProvider.BACKGROUND
+        previewCard.clipToOutline = true
+        galleryThumb.outlineProvider = ViewOutlineProvider.BACKGROUND
+        galleryThumb.clipToOutline = true
+
         sensorManager = getSystemService(SENSOR_SERVICE) as SensorManager
 
         shutterButton.setOnClickListener { takePhoto() }
@@ -155,9 +183,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             bindCamera()
         }
         gridButton.setOnClickListener {
-            val on = gridView.visibility != View.VISIBLE
-            gridView.visibility = if (on) View.VISIBLE else View.GONE
-            gridButton.text = if (on) "Grid: On" else "Grid: Off"
+            gridOn = !gridOn
+            gridView.visibility = if (gridOn) View.VISIBLE else View.GONE
+            setPill(gridButton, gridOn)
         }
         flashButton.setOnClickListener {
             flashMode = when (flashMode) {
@@ -168,13 +196,16 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             imageCapture?.flashMode = flashMode
             updateFlashButton()
         }
-        galleryButton.setOnClickListener { openLastPhoto() }
-        autoSwitch.setOnCheckedChangeListener { _, checked ->
-            if (!checked) {
+        galleryThumb.setOnClickListener { openLastPhoto() }
+        autoButton.setOnClickListener {
+            autoOn = !autoOn
+            updateAutoButton()
+            if (!autoOn) {
                 applyExposure(0)
-                coachText.text = "Auto adjustments are off. The camera uses its own settings."
+                coachText.text = "Smart Auto is off. The camera uses its own settings."
             }
         }
+        zoomChip.setOnClickListener { toggleZoom() }
         coachText.setOnClickListener {
             if (!hasAllPermissions()) {
                 permissionLauncher.launch(requiredPermissions())
@@ -184,6 +215,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             }
         }
 
+        setPill(gridButton, gridOn)
+        updateAutoButton()
         setUpTouch()
 
         orientationListener = object : OrientationEventListener(this) {
@@ -219,7 +252,33 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     override fun onDestroy() {
         super.onDestroy()
         analysisExecutor.shutdown()
+        ioExecutor.shutdown()
         faceDetector.close()
+    }
+
+    // =====================================================================
+    // Small look-and-feel helpers
+    private fun setPill(view: TextView, active: Boolean) {
+        view.setBackgroundResource(if (active) R.drawable.bg_pill_active else R.drawable.bg_chip)
+        view.setTextColor(if (active) 0xFF000000.toInt() else 0xFFFFFFFF.toInt())
+    }
+
+    private fun updateAutoButton() {
+        autoButton.text = if (autoOn) "Smart Auto  ON" else "Smart Auto  OFF"
+        setPill(autoButton, autoOn)
+    }
+
+    private fun tipColor(tip: Tip): Int = when (tip) {
+        Tip.GOOD -> 0xFF4CD964.toInt()
+        Tip.STEADY, Tip.VERY_DARK, Tip.FACE_DARK, Tip.TOO_BRIGHT -> 0xFFFF9F0A.toInt()
+        else -> 0xFFFFD60A.toInt()
+    }
+
+    private fun lightLabel(mean: Float): String = when {
+        mean < 40f -> "Very dark"
+        mean < 75f -> "Dark"
+        mean <= 150f -> "Good"
+        else -> "Bright"
     }
 
     // =====================================================================
@@ -257,7 +316,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         var selector = CameraSelector.Builder().requireLensFacing(lensFacing).build()
         try {
             if (!provider.hasCamera(selector)) {
-                // This phone doesn't have that camera: go back to the other one
                 lensFacing = if (lensFacing == CameraSelector.LENS_FACING_BACK)
                     CameraSelector.LENS_FACING_FRONT else CameraSelector.LENS_FACING_BACK
                 selector = CameraSelector.Builder().requireLensFacing(lensFacing).build()
@@ -314,10 +372,12 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             return
         }
         flashButton.visibility = View.VISIBLE
+        val iconRes = if (flashMode == ImageCapture.FLASH_MODE_OFF) R.drawable.ic_flash_off else R.drawable.ic_flash
+        flashButton.setCompoundDrawablesRelativeWithIntrinsicBounds(iconRes, 0, 0, 0)
         flashButton.text = when (flashMode) {
-            ImageCapture.FLASH_MODE_ON -> "Flash: On"
-            ImageCapture.FLASH_MODE_OFF -> "Flash: Off"
-            else -> "Flash: Auto"
+            ImageCapture.FLASH_MODE_ON -> "On"
+            ImageCapture.FLASH_MODE_OFF -> "Off"
+            else -> "Auto"
         }
     }
 
@@ -326,6 +386,14 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         if (!evSupported || newIndex == evIndex) return
         cam.cameraControl.setExposureCompensationIndex(newIndex)
         evIndex = newIndex
+        lastEvChangeMs = SystemClock.elapsedRealtime()
+    }
+
+    private fun toggleZoom() {
+        val cam = camera ?: return
+        val zs = cam.cameraInfo.zoomState.value ?: return
+        val target = if (zs.zoomRatio < 1.9f) 2f else 1f
+        cam.cameraControl.setZoomRatio(target.coerceIn(zs.minZoomRatio, zs.maxZoomRatio))
     }
 
     // =====================================================================
@@ -367,7 +435,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         if (cam.cameraInfo.isFocusMeteringSupported(action)) {
             cam.cameraControl.startFocusAndMetering(action)
         }
-        // little yellow ring so the user sees where we focused
         val size = 64f * resources.displayMetrics.density
         focusRing.animate().cancel()
         focusRing.x = x - size / 2f
@@ -445,7 +512,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private fun handleAnalysis(stats: FrameStats) {
         val now = SystemClock.elapsedRealtime()
         val face = if (now - lastFaceMs < 1500) lastFace else null
-        val auto = autoSwitch.isChecked
+        val auto = autoOn
 
         if (auto && evSupported) {
             val wanted = exposureController.decide(
@@ -455,6 +522,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
         if (auto && face != null) meterOnFace(face, now)
 
+        val evStops = evIndex * evStep
         val result = CoachEngine.decide(
             CoachInput(
                 stats = stats,
@@ -465,18 +533,35 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 hasFlash = hasFlash,
                 flashIsOff = flashMode == ImageCapture.FLASH_MODE_OFF,
                 autoOn = auto,
-                evStops = evIndex * evStep
+                evStops = evStops
             )
         )
+
         if (hasAllPermissions()) {
             coachText.text = result.message
+            coachDot.backgroundTintList = ColorStateList.valueOf(tipColor(result.tip))
             sceneText.text = result.scene
+            sceneText.visibility = View.VISIBLE
         }
+
+        statusLight.text = "Light · " + lightLabel(stats.mean)
+        statusCamera.text = when {
+            !auto -> "Camera · Phone default"
+            now - lastEvChangeMs < 1500 -> "Camera · Adjusting…"
+            evStops >= 0.3f -> "Camera · Brighter"
+            evStops <= -0.3f -> "Camera · Darker"
+            else -> "Camera · Normal"
+        }
+        statusFaces.text = "Faces · " + (face?.count ?: 0)
+
+        val zoom = camera?.cameraInfo?.zoomState?.value?.zoomRatio
+        if (zoom != null) zoomChip.text = String.format(Locale.US, "%.1fx", zoom)
+
         if (showInfo) {
             infoText.text = String.format(
                 Locale.US,
-                "Brightness %d/255 | Exposure %+.1f | Faces %d | Shake %.2f",
-                stats.mean.toInt(), evIndex * evStep, face?.count ?: 0, shake
+                "Brightness %d/255 | Exposure %+.1f | Shake %.2f",
+                stats.mean.toInt(), evStops, shake
             )
         }
     }
@@ -530,17 +615,25 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             contentResolver, MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values
         ).build()
 
+        // Little "shutter" animation: button squeeze + white flash over the picture
         shutterButton.animate().scaleX(0.88f).scaleY(0.88f).setDuration(80).withEndAction {
             shutterButton.animate().scaleX(1f).scaleY(1f).setDuration(80).start()
         }.start()
+        flashOverlay.animate().cancel()
+        flashOverlay.alpha = 0.8f
+        flashOverlay.visibility = View.VISIBLE
+        flashOverlay.animate().alpha(0f).setDuration(220)
+            .withEndAction { flashOverlay.visibility = View.GONE }.start()
 
         capture.takePicture(options, ContextCompat.getMainExecutor(this),
             object : ImageCapture.OnImageSavedCallback {
                 override fun onImageSaved(output: ImageCapture.OutputFileResults) {
-                    lastSavedUri = output.savedUri
+                    val uri = output.savedUri
+                    lastSavedUri = uri
                     Toast.makeText(
                         this@MainActivity, "Photo saved to Pictures/SmartCam", Toast.LENGTH_SHORT
                     ).show()
+                    if (uri != null) showThumbnail(uri)
                 }
 
                 override fun onError(exception: ImageCaptureException) {
@@ -552,10 +645,26 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             })
     }
 
+    /** Shows the newest photo as a small picture next to the shutter button. */
+    private fun showThumbnail(uri: Uri) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+        ioExecutor.execute {
+            try {
+                val bmp = contentResolver.loadThumbnail(uri, Size(220, 220), null)
+                mainHandler.post {
+                    galleryThumb.setPadding(0, 0, 0, 0)
+                    galleryThumb.setImageBitmap(bmp)
+                }
+            } catch (e: Exception) {
+                Log.w(tag, "Thumbnail failed", e)
+            }
+        }
+    }
+
     private fun openLastPhoto() {
         val uri = lastSavedUri
         if (uri == null) {
-            Toast.makeText(this, "Take a photo first, then tap Photos to see it.", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Take a photo first, then tap here to see it.", Toast.LENGTH_SHORT).show()
             return
         }
         try {
