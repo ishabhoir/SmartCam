@@ -16,7 +16,8 @@ data class FrameStats(
     val darkFraction: Float,    // share of very dark pixels (0..1)
     val brightFraction: Float,  // share of very bright pixels (0..1)
     val centerMean: Float,      // average brightness of the middle of the picture
-    val edgeMean: Float         // average brightness of the outer part of the picture
+    val edgeMean: Float,        // average brightness of the outer part of the picture
+    val hist: FloatArray = FloatArray(32)   // brightness histogram (share of pixels per band)
 )
 
 /** What we know about the biggest face in view. All positions are 0..1 across the upright picture. */
@@ -40,12 +41,14 @@ object LumaAnalyzer {
         var dark = 0; var bright = 0
         var cSum = 0L; var cN = 0
         var eSum = 0L; var eN = 0
+        val bins = IntArray(32)
         var y = 0
         while (y < height) {
             var x = 0
             while (x < width) {
                 val v = buf.get(y * rowStride + x * pixelStride).toInt() and 0xFF
                 sum += v; n++
+                bins[v shr 3]++
                 if (v < 25) dark++
                 if (v > 235) bright++
                 val inCenter = x >= width / 4 && x < width * 3 / 4 && y >= height / 4 && y < height * 3 / 4
@@ -61,7 +64,8 @@ object LumaAnalyzer {
             darkFraction = dark.toFloat() / n,
             brightFraction = bright.toFloat() / n,
             centerMean = if (cN > 0) cSum.toFloat() / cN else mean,
-            edgeMean = if (eN > 0) eSum.toFloat() / eN else mean
+            edgeMean = if (eN > 0) eSum.toFloat() / eN else mean,
+            hist = FloatArray(32) { bins[it].toFloat() / n }
         )
     }
 

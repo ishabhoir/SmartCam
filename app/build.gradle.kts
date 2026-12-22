@@ -42,4 +42,6 @@ dependencies {
 
     // Free, on-device face detection (no internet needed at run time)
     implementation("com.google.mlkit:face-detection:16.1.6")
+    // Free, on-device scene labels (food, pets, sky, buildings ...)
+    implementation("com.google.mlkit:image-labeling:17.0.7")
 }

@@ -1,0 +1,29 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- outer ring -->
+    <path
+        android:fillColor="#F2F4F8"
+        android:pathData="M54,28 A26,26 0 1,1 54,80 A26,26 0 1,1 54,28 Z" />
+    <!-- dark lens body -->
+    <path
+        android:fillColor="#10131A"
+        android:pathData="M54,33 A21,21 0 1,1 54,75 A21,21 0 1,1 54,33 Z" />
+    <!-- glass -->
+    <path
+        android:fillColor="#2E5BFF"
+        android:pathData="M54,40 A14,14 0 1,1 54,68 A14,14 0 1,1 54,40 Z" />
+    <path
+        android:fillColor="#15286E"
+        android:pathData="M54,47 A7,7 0 1,1 54,61 A7,7 0 1,1 54,47 Z" />
+    <!-- light reflection -->
+    <path
+        android:fillColor="#CCFFFFFF"
+        android:pathData="M47,45 A3,3 0 1,1 47,51 A3,3 0 1,1 47,45 Z" />
+    <!-- smart sparkle -->
+    <path
+        android:fillColor="#FFD60A"
+        android:pathData="M76,24 L78.2,30.8 L85,33 L78.2,35.2 L76,42 L73.8,35.2 L67,33 L73.8,30.8 Z" />
+</vector>
